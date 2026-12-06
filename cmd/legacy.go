@@ -18,12 +18,12 @@ func runLegacy(args []string) error {
 		if len(args) != 3 {
 			return usage()
 		}
-		return (transport.CrocTransport{}).Send(args[1], args[2])
+		return (&transport.CrocTransport{}).Send(args[1], args[2])
 	case "test-recv":
 		if len(args) != 3 {
 			return usage()
 		}
-		return (transport.CrocTransport{}).Receive(args[1], args[2])
+		return (&transport.CrocTransport{}).Receive(args[1], args[2])
 	case "diff":
 		if len(args) != 2 {
 			return usage()

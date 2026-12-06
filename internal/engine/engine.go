@@ -80,9 +80,11 @@ type Engine struct {
 	transport transport.Transport
 	events    chan Event
 
-	mu       sync.RWMutex
-	sender   *worker
-	receiver *worker
+	mu         sync.RWMutex
+	syncMu     sync.Mutex
+	syncCancel context.CancelFunc
+	sender     *worker
+	receiver   *worker
 }
 
 // New tạo engine dùng transport được cung cấp.
@@ -179,6 +181,18 @@ func (e *Engine) SyncOnce(ctx context.Context, dir, key string, full bool) (resu
 	return e.syncOnce(ctx, dir, key, full, nil)
 }
 
+// CancelSync hủy lần gửi đang chạy mà không dừng watcher.
+func (e *Engine) CancelSync() bool {
+	e.mu.RLock()
+	cancel := e.syncCancel
+	e.mu.RUnlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
 func (e *Engine) syncOnce(
 	ctx context.Context,
 	dir, key string,
@@ -187,12 +201,33 @@ func (e *Engine) syncOnce(
 ) (resultErr error) {
 	defer func() {
 		if resultErr != nil {
-			e.emit(LevelError, resultErr.Error())
+			if errors.Is(resultErr, context.Canceled) {
+				e.emit(LevelInfo, "Đã hủy lần gửi")
+			} else {
+				e.emit(LevelError, resultErr.Error())
+			}
 		}
 	}()
 	if err := e.validateContext(ctx); err != nil {
 		return err
 	}
+	e.syncMu.Lock()
+	defer e.syncMu.Unlock()
+	syncCtx, cancel := context.WithCancel(ctx)
+	e.mu.Lock()
+	e.syncCancel = cancel
+	e.mu.Unlock()
+	defer func() {
+		cancel()
+		e.mu.Lock()
+		e.syncCancel = nil
+		e.mu.Unlock()
+	}()
+	ctx = syncCtx
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if key == "" {
 		return fmt.Errorf("NodeKey không được để trống")
 	}
@@ -207,7 +242,12 @@ func (e *Engine) syncOnce(
 	if err != nil {
 		return err
 	}
-	current, err := manifest.ScanFiltered(dir, currentState.Manifest, shouldSkip)
+	current, err := manifest.ScanFiltered(dir, currentState.Manifest, func(name string) bool {
+		if strings.EqualFold(name, manifest.FileName) {
+			return true
+		}
+		return shouldSkip != nil && shouldSkip(name)
+	})
 	if err != nil {
 		return err
 	}
@@ -240,6 +280,9 @@ func (e *Engine) syncOnce(
 	zipPath := filepath.Join(tempDir, "transfer.zip")
 	e.emit(LevelProgress, "Đang đóng gói các file đã thay đổi")
 	if err := pack.Pack(dir, files, current, zipPath); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 
@@ -466,7 +509,13 @@ func (e *Engine) receiveOnce(
 		return invalidPackage(err)
 	}
 
-	if err := pack.Unpack(zipPath, destDir); err != nil {
+	if err := pack.UnpackFiltered(zipPath, destDir, func(name string) bool {
+		if strings.EqualFold(name, manifest.FileName) {
+			return true
+		}
+		_, listed := newManifest[name]
+		return !listed
+	}); err != nil {
 		return fmt.Errorf("giải nén gói đã xác thực: %w", err)
 	}
 	if err := receiver.ApplyWithReporter(destDir, newManifest, dryRun, func(relative string) {

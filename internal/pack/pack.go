@@ -153,6 +153,11 @@ func Pack(root string, files []string, full manifest.Manifest, outZip string) er
 
 // Unpack xác thực toàn bộ archive, giải nén tạm rồi chuyển nội dung vào đích.
 func Unpack(zipPath, destDir string) error {
+	return UnpackFiltered(zipPath, destDir, nil)
+}
+
+// UnpackFiltered xác thực toàn archive nhưng bỏ qua các mục bị bộ lọc chọn.
+func UnpackFiltered(zipPath, destDir string, skip func(string) bool) error {
 	if zipPath == "" || destDir == "" {
 		return fmt.Errorf("file ZIP và thư mục đích không được để trống")
 	}
@@ -202,11 +207,14 @@ func Unpack(zipPath, destDir string) error {
 		}
 	}
 	for _, entry := range entries {
+		if skip != nil && skip(entry.name) {
+			continue
+		}
 		if err := checkDestinationEntry(absDest, entry.name, entry.isDir); err != nil {
 			return err
 		}
 	}
-	if err := moveExtracted(tempDir, absDest); err != nil {
+	if err := moveExtracted(tempDir, absDest, skip); err != nil {
 		return err
 	}
 	return nil
@@ -345,7 +353,7 @@ func checkDestinationEntry(root, rel string, isDir bool) error {
 	return nil
 }
 
-func moveExtracted(source, dest string) error {
+func moveExtracted(source, dest string, skip func(string) bool) error {
 	return filepath.WalkDir(source, func(current string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("walk staged files: %w", walkErr)
@@ -356,6 +364,10 @@ func moveExtracted(source, dest string) error {
 		rel, err := filepath.Rel(source, current)
 		if err != nil {
 			return fmt.Errorf("make staged path relative: %w", err)
+		}
+		relative := filepath.ToSlash(rel)
+		if skip != nil && skip(relative) {
+			return nil
 		}
 		target := filepath.Join(dest, rel)
 		if entry.IsDir() {

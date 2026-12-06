@@ -3,6 +3,7 @@ package engine
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -188,6 +189,174 @@ func TestSyncOnceSkipsUnchangedSource(t *testing.T) {
 	}
 }
 
+func TestCancelSyncCancelsOnlyCurrentTransfer(t *testing.T) {
+	useTempConfigDir(t)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "file.txt"), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	e := New(testTransport{sendFunc: func(ctx context.Context, _, _ string) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}})
+	watchDir := t.TempDir()
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	if err := e.StartSender(watchCtx, watchDir, "cancel-current"); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		result <- e.SyncOnce(context.Background(), source, "cancel-current", false)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("transfer did not start")
+	}
+	if !e.CancelSync() {
+		t.Fatal("expected active transfer to be cancellable")
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected canceled transfer, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled transfer did not return")
+	}
+	if e.CancelSync() {
+		t.Fatal("expected no active transfer after cancellation")
+	}
+	if !e.Status().SenderRunning {
+		t.Fatal("canceling a transfer should leave the watcher running")
+	}
+	if err := e.StopSender(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncOnceKeepsRootManifestOnlyAsTransferMetadata(t *testing.T) {
+	useTempConfigDir(t)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, manifest.FileName), []byte("local metadata"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "data.txt"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	e := New(testTransport{sendFunc: func(_ context.Context, archive, _ string) error {
+		reader, err := zip.OpenReader(archive)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		names := make(map[string]int)
+		for _, file := range reader.File {
+			names[file.Name]++
+		}
+		if names[manifest.FileName] != 1 {
+			t.Fatalf("expected one transfer manifest, archive contains %d", names[manifest.FileName])
+		}
+		if names["data.txt"] != 1 {
+			t.Fatalf("expected data file in archive, entries: %#v", names)
+		}
+		return nil
+	}})
+	if err := e.SyncOnce(context.Background(), source, "root-manifest", false); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := loadState(mustStatePath(t, "root-manifest", "send"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := saved.Manifest[manifest.FileName]; exists {
+		t.Fatal("root manifest should not be treated as a mirrored source file")
+	}
+}
+
+func TestReceiveDryRunKeepsExtrasAndDoesNotExposeTransferManifest(t *testing.T) {
+	useTempConfigDir(t)
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "keep.txt"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	full, err := manifest.Scan(source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "bundle.zip")
+	if err := pack.Pack(source, []string{"keep.txt"}, full, archive); err != nil {
+		t.Fatal(err)
+	}
+	archiveFile, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipWriter := zip.NewWriter(archiveFile)
+	manifestData, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"keep.txt":        []byte("new"),
+		"unexpected.txt":  []byte("not in manifest"),
+		manifest.FileName: manifestData,
+	} {
+		entry, err := zipWriter.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	extraPath := filepath.Join(dest, "extra.txt")
+	if err := os.WriteFile(extraPath, []byte("keep during dry-run"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := "receive-dry-run"
+	statePath, err := stateFilePath(key, "receive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := testTransport{receiveFunc: func(_ context.Context, _, receiveDir string) error {
+		data, err := os.ReadFile(archive)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(receiveDir, "bundle.zip"), data, 0600)
+	}}
+	e := New(tr)
+	if err := e.receiveOnce(context.Background(), dest, key, true, state{
+		Round: 1, Manifest: make(manifest.Manifest),
+	}, statePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(extraPath); err != nil {
+		t.Fatalf("dry-run removed an extra destination file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, manifest.FileName)); !os.IsNotExist(err) {
+		t.Fatalf("transfer manifest remained visible in destination: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "unexpected.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unmanifested archive entry was extracted: %v", err)
+	}
+}
+
 func TestSyncOnceFullIncludesUnchangedFiles(t *testing.T) {
 	useTempConfigDir(t)
 	source := t.TempDir()
@@ -330,6 +499,9 @@ func TestReceiveOnceAppliesVerifiedArchiveAndAdvancesRound(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "extra.txt")); !os.IsNotExist(err) {
 		t.Fatalf("extra file was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, manifest.FileName)); !os.IsNotExist(err) {
+		t.Fatalf("transfer manifest remained in destination: %v", err)
 	}
 	saved, err := loadState(statePath)
 	if err != nil {

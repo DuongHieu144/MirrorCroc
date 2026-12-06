@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"mirrorcroc/internal/transport"
 )
 
 type settings struct {
-	Directory string `json:"directory"`
-	NodeKey   string `json:"node_key"`
+	Directory     string `json:"directory"`
+	NodeKey       string `json:"node_key"`
+	Relay         string `json:"relay"`
+	RelayPassword string `json:"relay_password,omitempty"`
 }
 
 func settingsFilePath() (string, error) {
@@ -28,7 +32,7 @@ func loadSettings(filePath string) (settings, error) {
 		if err != nil {
 			return settings{}, err
 		}
-		initial := settings{NodeKey: key}
+		initial := settings{NodeKey: key, Relay: transport.DefaultRelay}
 		if err := saveSettings(filePath, initial); err != nil {
 			return settings{}, err
 		}
@@ -42,12 +46,23 @@ func loadSettings(filePath string) (settings, error) {
 	if err := json.Unmarshal(data, &current); err != nil {
 		return settings{}, fmt.Errorf("đọc cấu hình JSON: %w", err)
 	}
+	changed := false
+	if current.Relay == "" {
+		current.Relay = transport.DefaultRelay
+		changed = true
+	}
+	if err := transport.ValidateRelay(current.Relay); err != nil {
+		return settings{}, fmt.Errorf("relay trong cấu hình không hợp lệ: %w", err)
+	}
 	if current.NodeKey == "" {
 		key, err := newNodeKey()
 		if err != nil {
 			return settings{}, err
 		}
 		current.NodeKey = key
+		changed = true
+	}
+	if changed {
 		if err := saveSettings(filePath, current); err != nil {
 			return settings{}, err
 		}

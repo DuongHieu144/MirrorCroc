@@ -23,7 +23,7 @@ import (
 func main() {
 	gui := app.New()
 	window := gui.NewWindow("MirrorCroc")
-	window.Resize(fyne.NewSize(760, 620))
+	window.Resize(fyne.NewSize(860, 560))
 
 	configPath, err := settingsFilePath()
 	if err != nil {
@@ -36,6 +36,11 @@ func main() {
 		showStartupError(window, err)
 		return
 	}
+	crocTransport, err := transport.NewCrocTransport(settings.Relay, settings.RelayPassword)
+	if err != nil {
+		showStartupError(window, err)
+		return
+	}
 	peers, err := loadPeers(peersPath)
 	if err != nil {
 		showStartupError(window, err)
@@ -43,10 +48,11 @@ func main() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	syncEngine := engine.New(transport.CrocTransport{})
+	syncEngine := engine.New(crocTransport)
 	selectedDir := settings.Directory
 	autoEnabled := false
 	busy := false
+	syncActive := false
 
 	nodeKeyLabel := widget.NewLabel(settings.NodeKey)
 	directoryLabel := widget.NewLabel(directoryText(selectedDir))
@@ -72,6 +78,43 @@ func main() {
 	folderButton := widget.NewButton("Chọn thư mục", nil)
 	syncButton := widget.NewButton("Đồng bộ ngay", nil)
 	fullSyncButton := widget.NewButton("Gửi lại toàn bộ", nil)
+	relayMode := widget.NewSelect([]string{"Relay công cộng", "Relay tùy chỉnh"}, nil)
+	relayAddress := widget.NewEntry()
+	relayAddress.SetPlaceHolder("relay.example.com:9009")
+	relayPassword := widget.NewPasswordEntry()
+	relayPassword.SetPlaceHolder("Mật khẩu relay (nếu được cấu hình)")
+	saveRelayButton := widget.NewButton("Lưu relay", nil)
+	relayStatus := widget.NewLabel("")
+	if settings.Relay == transport.DefaultRelay {
+		relayMode.SetSelected("Relay công cộng")
+	} else {
+		relayMode.SetSelected("Relay tùy chỉnh")
+		relayAddress.SetText(settings.Relay)
+		relayPassword.SetText(settings.RelayPassword)
+	}
+	relayMode.OnChanged = func(mode string) {
+		if mode == "Relay tùy chỉnh" {
+			relayAddress.Show()
+			relayPassword.Show()
+			relayAddress.Enable()
+			relayPassword.Enable()
+			return
+		}
+		relayAddress.Hide()
+		relayPassword.Hide()
+		relayAddress.Disable()
+		relayPassword.Disable()
+	}
+	relayMode.OnChanged(relayMode.Selected)
+	var updateControls func()
+	cancelSyncButton := widget.NewButton("Hủy lần gửi", func() {
+		if !syncEngine.CancelSync() {
+			syncActive = false
+			statusLabel.SetText("Hiện không có lần gửi nào đang chạy")
+			updateControls()
+		}
+	})
+	cancelSyncButton.Hide()
 	logLines := make([]string, 0, 100)
 	logList := widget.NewList(
 		func() int { return len(logLines) },
@@ -83,7 +126,14 @@ func main() {
 		},
 	)
 
-	updateControls := func() {
+	updateControls = func() {
+		if syncActive {
+			cancelSyncButton.Show()
+			cancelSyncButton.Enable()
+		} else {
+			cancelSyncButton.Hide()
+			cancelSyncButton.Disable()
+		}
 		if busy {
 			copyButton.Disable()
 			rotateButton.Disable()
@@ -125,6 +175,13 @@ func main() {
 			logList.Refresh()
 			logList.ScrollToBottom()
 			if sender {
+				switch event.Level {
+				case engine.LevelProgress:
+					syncActive = true
+				case engine.LevelInfo, engine.LevelError:
+					syncActive = false
+				}
+				updateControls()
 				if autoEnabled && !busy && !syncEngine.Status().SenderRunning {
 					autoEnabled = false
 					setAutoChecked(false)
@@ -185,6 +242,31 @@ func main() {
 			})
 		}()
 	}
+	saveRelayButton.OnTapped = func() {
+		updated := settings
+		if relayMode.Selected == "Relay tùy chỉnh" {
+			updated.Relay = strings.TrimSpace(relayAddress.Text)
+			updated.RelayPassword = relayPassword.Text
+		} else {
+			updated.Relay = transport.DefaultRelay
+			updated.RelayPassword = ""
+		}
+		if err := transport.ValidateRelay(updated.Relay); err != nil {
+			dialog.ShowError(err, window)
+			return
+		}
+		if err := saveSettings(configPath, updated); err != nil {
+			dialog.ShowError(err, window)
+			return
+		}
+		if err := crocTransport.ConfigureRelay(updated.Relay, updated.RelayPassword); err != nil {
+			dialog.ShowError(err, window)
+			return
+		}
+		settings = updated
+		relayStatus.SetText("Đã lưu. Receiver đang chạy cần tắt/bật lại để dùng relay mới.")
+		statusLabel.SetText("Đã cập nhật relay")
+	}
 
 	folderButton.OnTapped = func() {
 		if busy || autoEnabled {
@@ -225,11 +307,16 @@ func main() {
 		dir, key, wasAuto := selectedDir, settings.NodeKey, autoEnabled
 		go func() {
 			var syncErr error
+			cancelled := false
 			if wasAuto {
 				syncErr = syncEngine.StopSender()
 			}
 			if syncErr == nil {
 				syncErr = syncEngine.SyncOnce(ctx, dir, key, full)
+			}
+			if errors.Is(syncErr, context.Canceled) {
+				cancelled = true
+				syncErr = nil
 			}
 			if wasAuto && !syncEngine.Status().SenderRunning {
 				if err := syncEngine.StartSender(ctx, dir, key); err != nil {
@@ -245,6 +332,8 @@ func main() {
 				if syncErr != nil {
 					statusLabel.SetText("Lỗi: " + syncErr.Error())
 					dialog.ShowError(syncErr, window)
+				} else if cancelled {
+					statusLabel.SetText("Đã hủy lần gửi")
 				}
 				updateControls()
 			})
@@ -326,25 +415,41 @@ func main() {
 		)
 	}
 
-	sendTab := container.NewVBox(
-		container.NewHBox(widget.NewLabel("NodeKey:"), nodeKeyLabel, copyButton, importKeyButton, rotateButton),
-		container.NewHBox(folderButton, directoryLabel),
+	keyCard := widget.NewCard("NodeKey", "Dùng cùng mã này ở máy gửi và máy nhận.", container.NewVBox(
+		nodeKeyLabel,
+		container.NewHBox(copyButton, importKeyButton, rotateButton),
+	))
+	folderCard := widget.NewCard("Thư mục gửi", "Chọn thư mục nguồn cần mirror.", container.NewVBox(
+		folderButton,
+		directoryLabel,
+	))
+	syncCard := widget.NewCard("Đồng bộ", "", container.NewVBox(
 		autoCheck,
-		container.NewHBox(syncButton, fullSyncButton),
+		container.NewHBox(syncButton, fullSyncButton, cancelSyncButton),
 		statusLabel,
-	)
+	))
+	relayCard := widget.NewCard("Relay", "Cả hai máy phải dùng cùng relay. Địa chỉ dạng host:port.", container.NewVBox(
+		relayMode,
+		relayAddress,
+		relayPassword,
+		saveRelayButton,
+		relayStatus,
+	))
+	sendTab := container.NewPadded(container.NewGridWithColumns(2,
+		keyCard,
+		folderCard,
+		syncCard,
+		relayCard,
+	))
 	receivingTab := newReceiveTab(ctx, window, peersPath, peers, func(event engine.Event) {
 		postEvent(event, false)
-	})
+	}, crocTransport)
 	tabs := container.NewAppTabs(
 		container.NewTabItem("Gửi", sendTab),
 		container.NewTabItem("Nhận", receivingTab.content()),
 	)
-	logPanel := container.NewVBox(
-		widget.NewLabel("Log"),
-		container.NewGridWrap(fyne.NewSize(720, 140), logList),
-	)
-	window.SetContent(container.NewBorder(nil, logPanel, nil, nil, tabs))
+	logPanel := widget.NewCard("Nhật ký", "Thông báo từ các phiên gửi và nhận.", container.NewGridWrap(fyne.NewSize(820, 100), logList))
+	window.SetContent(container.NewBorder(nil, container.NewPadded(logPanel), nil, nil, container.NewPadded(tabs)))
 	updateControls()
 
 	go func() {

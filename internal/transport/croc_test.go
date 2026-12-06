@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -55,5 +56,65 @@ func TestResolveCrocExecutableReportsMissingBinary(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("expected missing croc error")
+	}
+}
+
+func TestValidateRelayRequiresHostAndValidPort(t *testing.T) {
+	for _, relay := range []string{
+		"relay.example.com:9009",
+		"127.0.0.1:9009",
+		"[::1]:9009",
+	} {
+		if err := ValidateRelay(relay); err != nil {
+			t.Errorf("ValidateRelay(%q): %v", relay, err)
+		}
+	}
+	for _, relay := range []string{
+		"",
+		"relay.example.com",
+		":9009",
+		"relay.example.com:0",
+		"relay.example.com:65536",
+		"relay.example.com:not-a-port",
+	} {
+		if err := ValidateRelay(relay); err == nil {
+			t.Errorf("ValidateRelay(%q) unexpectedly succeeded", relay)
+		}
+	}
+}
+
+func TestCrocArgsAddOptionalRelayPassword(t *testing.T) {
+	got := crocArgs("relay.example.com:9009", "relay-secret", "send", "archive.zip")
+	want := []string{
+		"--relay", "relay.example.com:9009",
+		"--pass", "relay-secret",
+		"send", "archive.zip",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+
+	withoutPassword := crocArgs(DefaultRelay, "", "send", "archive.zip")
+	wantWithoutPassword := []string{"--relay", DefaultRelay, "send", "archive.zip"}
+	if !reflect.DeepEqual(withoutPassword, wantWithoutPassword) {
+		t.Fatalf("got %#v, want %#v", withoutPassword, wantWithoutPassword)
+	}
+}
+
+func TestCrocTransportUsesConfiguredRelayAndPassword(t *testing.T) {
+	instance, err := NewCrocTransport(" relay.example.com:9010 ", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, password := instance.relaySettings()
+	if relay != "relay.example.com:9010" || password != "secret" {
+		t.Fatalf("unexpected relay settings: %q, %q", relay, password)
+	}
+	if err := instance.ConfigureRelay(DefaultRelay, ""); err != nil {
+		t.Fatal(err)
+	}
+	relay, password = instance.relaySettings()
+	if relay != DefaultRelay || password != "" {
+		t.Fatalf("unexpected updated relay settings: %q, %q", relay, password)
 	}
 }

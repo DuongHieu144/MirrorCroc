@@ -49,6 +49,33 @@ func TestPackAndUnpack(t *testing.T) {
 	}
 }
 
+func TestUnpackFilteredValidatesButDoesNotCopySkippedEntries(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "payload.txt"), []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	full := manifest.Manifest{
+		"payload.txt": {Size: 7, MTime: 123, Hash: "hash"},
+	}
+	archive := filepath.Join(t.TempDir(), "files.zip")
+	if err := Pack(source, []string{"payload.txt"}, full, archive); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	if err := UnpackFiltered(archive, dest, func(name string) bool {
+		return name == manifest.FileName
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "payload.txt")); err != nil {
+		t.Fatalf("payload was not extracted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, manifest.FileName)); !os.IsNotExist(err) {
+		t.Fatalf("filtered manifest was copied into destination: %v", err)
+	}
+}
+
 func TestUnpackRejectsPathTraversal(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "malicious.zip")
 	file, err := os.Create(archive)

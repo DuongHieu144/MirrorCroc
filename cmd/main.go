@@ -47,7 +47,7 @@ func runSendManual(args []string) error {
 		return fmt.Errorf("cách dùng: send-manual --dir <thư_mục> --key <NodeKey> [--full]")
 	}
 
-	e := engine.New(transport.CrocTransport{})
+	e := engine.New(&transport.CrocTransport{})
 	err := e.SyncOnce(context.Background(), *dir, *key, *full)
 	drainEvents(e.Events(), true)
 	return err
@@ -66,7 +66,7 @@ func runSendAuto(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	e := engine.New(transport.CrocTransport{})
+	e := engine.New(&transport.CrocTransport{})
 	if err := e.StartSender(ctx, *dir, *key); err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func runReceive(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	e := engine.New(transport.CrocTransport{})
+	e := engine.New(&transport.CrocTransport{})
 	if err := e.StartReceiver(ctx, *dir, *key, *dryRun); err != nil {
 		return err
 	}

@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 )
 
-const relayAddress = "croc.schollz.com:9009"
+const DefaultRelay = "croc.schollz.com:9009"
 
 // Transport mô tả thao tác gửi và nhận dữ liệu.
 type Transport interface {
@@ -28,13 +31,65 @@ type ContextTransport interface {
 }
 
 // CrocTransport ưu tiên croc cạnh ứng dụng, sau đó tìm croc trên PATH.
-type CrocTransport struct{}
-
-func (CrocTransport) Send(path, code string) error {
-	return (CrocTransport{}).SendContext(context.Background(), path, code)
+type CrocTransport struct {
+	mu       sync.RWMutex
+	relay    string
+	password string
 }
 
-func (CrocTransport) SendContext(ctx context.Context, path, code string) error {
+// NewCrocTransport tạo transport dùng relay và mật khẩu tùy chọn.
+func NewCrocTransport(relay, password string) (*CrocTransport, error) {
+	instance := &CrocTransport{}
+	if err := instance.ConfigureRelay(relay, password); err != nil {
+		return nil, err
+	}
+	return instance, nil
+}
+
+// ConfigureRelay cập nhật relay dùng cho các lệnh croc tiếp theo.
+func (c *CrocTransport) ConfigureRelay(relay, password string) error {
+	relay = strings.TrimSpace(relay)
+	if relay == "" {
+		relay = DefaultRelay
+	}
+	if err := ValidateRelay(relay); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.relay = relay
+	c.password = password
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *CrocTransport) relaySettings() (string, string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	relay := c.relay
+	if relay == "" {
+		relay = DefaultRelay
+	}
+	return relay, c.password
+}
+
+// ValidateRelay chỉ chấp nhận địa chỉ host:port.
+func ValidateRelay(relay string) error {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(relay))
+	if err != nil || host == "" {
+		return fmt.Errorf("relay phải có dạng host:port, ví dụ relay.example.com:9009")
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("cổng relay không hợp lệ: %q", portText)
+	}
+	return nil
+}
+
+func (c *CrocTransport) Send(path, code string) error {
+	return c.SendContext(context.Background(), path, code)
+}
+
+func (c *CrocTransport) SendContext(ctx context.Context, path, code string) error {
 	if path == "" {
 		return fmt.Errorf("send path must not be empty")
 	}
@@ -50,26 +105,27 @@ func (CrocTransport) SendContext(ctx context.Context, path, code string) error {
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, crocPath,
-		"--relay", relayAddress,
-		"--disable-clipboard", "--quiet", "--ignore-stdin",
-		"send", absPath,
-	)
+	relay, password := c.relaySettings()
+	args := crocArgs(relay, password, "--disable-clipboard", "--quiet", "--ignore-stdin", "send", absPath)
+	cmd := exec.CommandContext(ctx, crocPath, args...)
 	cmd.Env = withTransferEnv(code)
 	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return commandError("croc send", err, stderr.String())
 	}
 	return nil
 }
 
-func (CrocTransport) Receive(code, destDir string) error {
-	return (CrocTransport{}).ReceiveContext(context.Background(), code, destDir)
+func (c *CrocTransport) Receive(code, destDir string) error {
+	return c.ReceiveContext(context.Background(), code, destDir)
 }
 
-func (CrocTransport) ReceiveContext(ctx context.Context, code, destDir string) error {
+func (c *CrocTransport) ReceiveContext(ctx context.Context, code, destDir string) error {
 	if code == "" {
 		return fmt.Errorf("transfer code must not be empty")
 	}
@@ -88,19 +144,29 @@ func (CrocTransport) ReceiveContext(ctx context.Context, code, destDir string) e
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, crocPath,
-		"--relay", relayAddress,
-		"--disable-clipboard", "--quiet",
-		"--yes", "--overwrite", "--out", absDir,
-	)
+	relay, password := c.relaySettings()
+	args := crocArgs(relay, password, "--disable-clipboard", "--quiet",
+		"--yes", "--overwrite", "--out", absDir)
+	cmd := exec.CommandContext(ctx, crocPath, args...)
 	cmd.Env = withTransferEnv(code)
 	var stderr bytes.Buffer
 	cmd.Stdout = io.Discard
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return commandError("croc receive", err, stderr.String())
 	}
 	return nil
+}
+
+func crocArgs(relay, password string, args ...string) []string {
+	result := []string{"--relay", relay}
+	if password != "" {
+		result = append(result, "--pass", password)
+	}
+	return append(result, args...)
 }
 
 func resolveCrocExecutable() (string, error) {
