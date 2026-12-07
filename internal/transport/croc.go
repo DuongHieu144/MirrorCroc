@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -108,15 +107,17 @@ func (c *CrocTransport) SendContext(ctx context.Context, path, code string) erro
 	relay, password := c.relaySettings()
 	args := crocArgs(relay, password, "--disable-clipboard", "--quiet", "--ignore-stdin", "send", absPath)
 	cmd := exec.CommandContext(ctx, crocPath, args...)
+	hideConsoleWindow(cmd)
 	cmd.Env = withTransferEnv(code)
+	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cmd.Stdout = io.Discard
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return commandError("croc send", err, stderr.String())
+		return commandError("croc send", err, commandOutput(stdout.String(), stderr.String()))
 	}
 	return nil
 }
@@ -148,15 +149,17 @@ func (c *CrocTransport) ReceiveContext(ctx context.Context, code, destDir string
 	args := crocArgs(relay, password, "--disable-clipboard", "--quiet",
 		"--yes", "--overwrite", "--out", absDir)
 	cmd := exec.CommandContext(ctx, crocPath, args...)
+	hideConsoleWindow(cmd)
 	cmd.Env = withTransferEnv(code)
+	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cmd.Stdout = io.Discard
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return commandError("croc receive", err, stderr.String())
+		return commandError("croc receive", err, commandOutput(stdout.String(), stderr.String()))
 	}
 	return nil
 }
@@ -209,9 +212,13 @@ func resolveCrocExecutableFor(
 	return path, nil
 }
 
-func commandError(operation string, err error, stderr string) error {
-	if stderr = strings.TrimSpace(stderr); stderr != "" {
-		return fmt.Errorf("%s: %w: %s", operation, err, stderr)
+func commandOutput(stdout, stderr string) string {
+	return strings.TrimSpace(strings.TrimSpace(stdout) + "\n" + strings.TrimSpace(stderr))
+}
+
+func commandError(operation string, err error, output string) error {
+	if output = strings.TrimSpace(output); output != "" {
+		return fmt.Errorf("%s: %w: %s", operation, err, output)
 	}
 	return fmt.Errorf("%s: %w", operation, err)
 }

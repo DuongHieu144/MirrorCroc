@@ -21,7 +21,7 @@ import (
 )
 
 func main() {
-	gui := app.New()
+	gui := app.NewWithID("com.mirrorcroc.app")
 	window := gui.NewWindow("MirrorCroc")
 	window.Resize(fyne.NewSize(860, 560))
 

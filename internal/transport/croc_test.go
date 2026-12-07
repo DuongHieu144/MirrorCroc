@@ -118,3 +118,10 @@ func TestCrocTransportUsesConfiguredRelayAndPassword(t *testing.T) {
 		t.Fatalf("unexpected updated relay settings: %q, %q", relay, password)
 	}
 }
+
+func TestCommandErrorIncludesCommandOutput(t *testing.T) {
+	err := commandError("croc send", errors.New("exit status 1"), commandOutput("stdout error", "stderr detail"))
+	if got, want := err.Error(), "croc send: exit status 1: stdout error\nstderr detail"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
