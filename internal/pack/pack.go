@@ -376,6 +376,10 @@ func moveExtracted(source, dest string, skip func(string) bool) error {
 			}
 			return nil
 		}
+		// A filter may omit directory entries while retaining files below them.
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return fmt.Errorf("create destination parent for %s: %w", rel, err)
+		}
 		if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("replace destination file %s: %w", rel, err)
 		}

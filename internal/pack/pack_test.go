@@ -76,6 +76,40 @@ func TestUnpackFilteredValidatesButDoesNotCopySkippedEntries(t *testing.T) {
 	}
 }
 
+func TestUnpackFilteredCreatesParentsForIncludedFiles(t *testing.T) {
+	for _, name := range []string{"nested/deeper/payload.txt", "thư mục/tiếng Việt.txt"} {
+		t.Run(name, func(t *testing.T) {
+			source := t.TempDir()
+			file := filepath.Join(source, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("payload"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			full := manifest.Manifest{name: {Size: 7, MTime: 123, Hash: "hash"}}
+			archive := filepath.Join(t.TempDir(), "files.zip")
+			if err := Pack(source, []string{name}, full, archive); err != nil {
+				t.Fatal(err)
+			}
+			dest := t.TempDir()
+			if err := UnpackFiltered(archive, dest, func(path string) bool {
+				_, included := full[path]
+				return !included
+			}); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(name)))
+			if err != nil || string(data) != "payload" {
+				t.Fatalf("nested file content = %q, error = %v", data, err)
+			}
+			if _, err := os.Stat(filepath.Join(dest, manifest.FileName)); !os.IsNotExist(err) {
+				t.Fatalf("filtered manifest was copied into destination: %v", err)
+			}
+		})
+	}
+}
+
 func TestUnpackRejectsPathTraversal(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "malicious.zip")
 	file, err := os.Create(archive)

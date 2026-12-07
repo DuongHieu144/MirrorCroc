@@ -364,17 +364,17 @@ func (r *receiveTab) showAddDialog() {
 	destination := ""
 	destinationLabel := widget.NewLabel("Chưa chọn thư mục nhận")
 	chooseDestination := widget.NewButton("Chọn thư mục nhận...", func() {
-		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
+		showFolderPicker(r.window, func(path string, err error) {
 			if err != nil {
 				dialog.ShowError(err, r.window)
 				return
 			}
-			if uri == nil || uri.Path() == "" {
+			if path == "" {
 				return
 			}
-			destination = uri.Path()
+			destination = path
 			destinationLabel.SetText(destination)
-		}, r.window)
+		})
 	})
 	form := dialog.NewForm("Thêm peer", "Lưu", "Hủy", []*widget.FormItem{
 		widget.NewFormItem("Tên", nameEntry),
