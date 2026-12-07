@@ -272,16 +272,16 @@ func main() {
 		if busy || autoEnabled {
 			return
 		}
-		dialog.ShowFolderOpen(func(uri fyne.ListableURI, err error) {
+		showFolderPicker(window, func(path string, err error) {
 			if err != nil {
 				dialog.ShowError(err, window)
 				return
 			}
-			if uri == nil || uri.Path() == "" {
+			if path == "" {
 				return
 			}
 			updated := settings
-			updated.Directory = uri.Path()
+			updated.Directory = path
 			if err := saveSettings(configPath, updated); err != nil {
 				dialog.ShowError(err, window)
 				return
@@ -291,7 +291,7 @@ func main() {
 			directoryLabel.SetText(directoryText(selectedDir))
 			statusLabel.SetText("Đã lưu thư mục gửi")
 			updateControls()
-		}, window)
+		})
 	}
 
 	runSync := func(full bool) {

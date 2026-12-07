@@ -4,10 +4,14 @@ import (
 	"context"
 	"testing"
 
+	"fyne.io/fyne/v2/test"
+
 	"mirrorcroc/internal/transport"
 )
 
 func TestReceiveTabDefaultsToDryRun(t *testing.T) {
+	app := test.NewApp()
+	t.Cleanup(app.Quit)
 	tab := newReceiveTab(context.Background(), nil, "", nil, nil, &transport.CrocTransport{})
 	tab.content()
 	if !tab.dryRun {
