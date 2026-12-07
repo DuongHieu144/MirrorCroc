@@ -42,3 +42,14 @@ func TestValidatePeersRejectsOverlappingDestinations(t *testing.T) {
 		t.Fatal("expected overlapping mirror destinations to be rejected")
 	}
 }
+
+func TestValidatePeersRejectsInvalidRelay(t *testing.T) {
+	if err := validatePeers([]peer{{
+		Name:        "Peer",
+		NodeKey:     "node-key",
+		Destination: t.TempDir(),
+		Relay:       "relay-without-port",
+	}}); err == nil {
+		t.Fatal("expected invalid peer relay to be rejected")
+	}
+}

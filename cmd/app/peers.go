@@ -9,12 +9,15 @@ import (
 	"strings"
 
 	"mirrorcroc/internal/manifest"
+	"mirrorcroc/internal/transport"
 )
 
 type peer struct {
-	Name        string `json:"name"`
-	NodeKey     string `json:"node_key"`
-	Destination string `json:"destination"`
+	Name          string `json:"name"`
+	NodeKey       string `json:"node_key"`
+	Destination   string `json:"destination"`
+	Relay         string `json:"relay,omitempty"`
+	RelayPassword string `json:"relay_password,omitempty"`
 }
 
 type peersFile struct {
@@ -66,6 +69,11 @@ func validatePeers(peers []peer) error {
 			return fmt.Errorf("NodeKey bị trùng: %s", item.NodeKey)
 		}
 		keys[item.NodeKey] = struct{}{}
+		if item.Relay != "" {
+			if err := transport.ValidateRelay(item.Relay); err != nil {
+				return fmt.Errorf("relay của peer %s không hợp lệ: %w", item.Name, err)
+			}
+		}
 		destination, err := filepath.Abs(item.Destination)
 		if err != nil {
 			return fmt.Errorf("peer %d: resolve thư mục đích: %w", i+1, err)
@@ -78,4 +86,11 @@ func validatePeers(peers []peer) error {
 		destinations = append(destinations, destination)
 	}
 	return nil
+}
+
+func peerRelaySettings(defaultRelay, defaultPassword string, item peer) (string, string) {
+	if item.Relay == "" {
+		return defaultRelay, defaultPassword
+	}
+	return item.Relay, item.RelayPassword
 }

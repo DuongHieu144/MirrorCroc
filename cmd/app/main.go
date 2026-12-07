@@ -448,9 +448,13 @@ func main() {
 		syncCard,
 		relayCard,
 	))
+	newPeerTransport := func(item peer) (transport.Transport, error) {
+		relay, password := peerRelaySettings(settings.Relay, settings.RelayPassword, item)
+		return transport.NewCrocTransport(relay, password)
+	}
 	receivingTab = newReceiveTab(ctx, window, peersPath, peers, settings.Relay, func(event engine.Event) {
 		postEvent(event, false)
-	}, crocTransport)
+	}, newPeerTransport)
 	tabs := container.NewAppTabs(
 		container.NewTabItem("Gửi", sendTab),
 		container.NewTabItem("Nhận", receivingTab.content()),

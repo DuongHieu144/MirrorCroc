@@ -24,13 +24,13 @@ type receiverRuntime struct {
 }
 
 type receiveTab struct {
-	ctx       context.Context
-	window    fyne.Window
-	peersPath string
-	peers     []peer
-	relay     string
-	postEvent func(engine.Event)
-	transport transport.Transport
+	ctx          context.Context
+	window       fyne.Window
+	peersPath    string
+	peers        []peer
+	relay        string
+	postEvent    func(engine.Event)
+	newTransport func(peer) (transport.Transport, error)
 
 	activeMu sync.Mutex
 	active   map[string]*receiverRuntime
@@ -57,20 +57,20 @@ func newReceiveTab(
 	peers []peer,
 	relay string,
 	postEvent func(engine.Event),
-	transport transport.Transport,
+	newTransport func(peer) (transport.Transport, error),
 ) *receiveTab {
 	return &receiveTab{
-		ctx:       ctx,
-		window:    window,
-		peersPath: peersPath,
-		peers:     peers,
-		relay:     relay,
-		postEvent: postEvent,
-		transport: transport,
-		active:    make(map[string]*receiverRuntime),
-		busyPeers: make(map[string]bool),
-		selected:  -1,
-		dryRun:    true,
+		ctx:          ctx,
+		window:       window,
+		peersPath:    peersPath,
+		peers:        peers,
+		relay:        relay,
+		postEvent:    postEvent,
+		newTransport: newTransport,
+		active:       make(map[string]*receiverRuntime),
+		busyPeers:    make(map[string]bool),
+		selected:     -1,
+		dryRun:       true,
 	}
 }
 
@@ -79,7 +79,7 @@ func (r *receiveTab) content() fyne.CanvasObject {
 		func() int { return len(r.peers) },
 		func() fyne.CanvasObject {
 			return container.NewHBox(
-				container.NewVBox(widget.NewLabel(""), widget.NewLabel("")),
+				container.NewVBox(widget.NewLabel(""), widget.NewLabel(""), widget.NewLabel("")),
 				widget.NewCheck("Nhận", nil),
 			)
 		},
@@ -92,6 +92,7 @@ func (r *receiveTab) content() fyne.CanvasObject {
 			labels := row.Objects[0].(*fyne.Container).Objects
 			labels[0].(*widget.Label).SetText(current.Name + " — " + current.NodeKey)
 			labels[1].(*widget.Label).SetText(current.Destination)
+			labels[2].(*widget.Label).SetText("Relay: " + r.peerRelay(current))
 			toggle := row.Objects[1].(*widget.Check)
 			r.activeMu.Lock()
 			_, running := r.active[current.NodeKey]
@@ -166,6 +167,16 @@ func (r *receiveTab) setRelayAddress(address string) {
 	if r.relayLabel != nil {
 		r.relayLabel.SetText(relayDisplay(address))
 	}
+	if r.list != nil {
+		r.list.Refresh()
+	}
+}
+
+func (r *receiveTab) peerRelay(item peer) string {
+	if item.Relay != "" {
+		return item.Relay
+	}
+	return r.relay
 }
 
 func (r *receiveTab) onPeerToggle(key string, enabled bool) {
@@ -195,8 +206,18 @@ func (r *receiveTab) startReceiver(key string) {
 		defer r.ops.Done()
 		receiverCtx, cancel := context.WithCancel(r.ctx)
 		eventsCtx, eventsCancel := context.WithCancel(context.Background())
-		instance := engine.New(r.transport)
-		startErr := instance.StartReceiver(receiverCtx, item.Destination, item.NodeKey, dryRun)
+		var instance *engine.Engine
+		var startErr error
+		if r.newTransport == nil {
+			startErr = fmt.Errorf("không có cấu hình transport cho peer %s", item.Name)
+		} else {
+			receiverTransport, err := r.newTransport(item)
+			startErr = err
+			if startErr == nil {
+				instance = engine.New(receiverTransport)
+				startErr = instance.StartReceiver(receiverCtx, item.Destination, item.NodeKey, dryRun)
+			}
+		}
 		if startErr == nil {
 			runtime := &receiverRuntime{
 				name:         item.Name,
@@ -373,53 +394,7 @@ func (r *receiveTab) runtimeStopped(runtime *receiverRuntime) {
 }
 
 func (r *receiveTab) showAddDialog() {
-	if r.shuttingDown {
-		return
-	}
-	nameEntry := widget.NewEntry()
-	nameEntry.SetPlaceHolder("Tên peer")
-	keyEntry := widget.NewEntry()
-	keyEntry.SetPlaceHolder("NodeKey")
-	destination := ""
-	destinationLabel := widget.NewLabel("Chưa chọn thư mục nhận")
-	chooseDestination := widget.NewButton("Chọn thư mục nhận...", func() {
-		showFolderPicker(r.window, func(path string, err error) {
-			if err != nil {
-				dialog.ShowError(err, r.window)
-				return
-			}
-			if path == "" {
-				return
-			}
-			destination = path
-			destinationLabel.SetText(destination)
-		})
-	})
-	form := dialog.NewForm("Thêm peer", "Lưu", "Hủy", []*widget.FormItem{
-		widget.NewFormItem("Tên", nameEntry),
-		widget.NewFormItem("NodeKey", keyEntry),
-		widget.NewFormItem("Thư mục nhận", container.NewVBox(chooseDestination, destinationLabel)),
-	}, func(confirmed bool) {
-		if !confirmed {
-			return
-		}
-		item := peer{
-			Name:        strings.TrimSpace(nameEntry.Text),
-			NodeKey:     strings.TrimSpace(keyEntry.Text),
-			Destination: destination,
-		}
-		updated := append(append([]peer(nil), r.peers...), item)
-		if err := savePeers(r.peersPath, updated); err != nil {
-			dialog.ShowError(err, r.window)
-			return
-		}
-		r.peers = updated
-		r.selected = -1
-		r.list.Refresh()
-		r.updateControls()
-	}, r.window)
-	form.Resize(fyne.NewSize(480, 240))
-	form.Show()
+	r.showPeerDialog(-1)
 }
 
 func (r *receiveTab) showEditDialog() {
@@ -432,10 +407,26 @@ func (r *receiveTab) showEditDialog() {
 		dialog.ShowInformation("Peer đang nhận", "Hãy tắt receiver của peer này trước khi sửa.", r.window)
 		return
 	}
+	r.showPeerDialog(index)
+}
 
+func (r *receiveTab) showPeerDialog(index int) {
+	if r.shuttingDown {
+		return
+	}
+	var current peer
+	isEditing := index >= 0
+	if isEditing {
+		if index >= len(r.peers) {
+			return
+		}
+		current = r.peers[index]
+	}
 	nameEntry := widget.NewEntry()
+	nameEntry.SetPlaceHolder("Tên peer")
 	nameEntry.SetText(current.Name)
 	keyEntry := widget.NewEntry()
+	keyEntry.SetPlaceHolder("NodeKey")
 	keyEntry.SetText(current.NodeKey)
 	destination := current.Destination
 	destinationLabel := widget.NewLabel(destination)
@@ -452,10 +443,46 @@ func (r *receiveTab) showEditDialog() {
 			destinationLabel.SetText(destination)
 		})
 	})
-	form := dialog.NewForm("Sửa peer", "Lưu", "Hủy", []*widget.FormItem{
+	relayMode := widget.NewSelect([]string{"Dùng relay chung", "Relay công cộng", "Relay tùy chỉnh"}, nil)
+	relayAddress := widget.NewEntry()
+	relayAddress.SetPlaceHolder("relay.example.com:9009")
+	relayPassword := widget.NewPasswordEntry()
+	relayPassword.SetPlaceHolder("Mật khẩu relay (nếu được cấu hình)")
+	switch {
+	case current.Relay == "":
+		relayMode.SetSelected("Dùng relay chung")
+	case current.Relay == transport.DefaultRelay:
+		relayMode.SetSelected("Relay công cộng")
+	default:
+		relayMode.SetSelected("Relay tùy chỉnh")
+		relayAddress.SetText(current.Relay)
+		relayPassword.SetText(current.RelayPassword)
+	}
+	relayMode.OnChanged = func(mode string) {
+		if mode == "Relay tùy chỉnh" {
+			relayAddress.Show()
+			relayPassword.Show()
+			relayAddress.Enable()
+			relayPassword.Enable()
+			return
+		}
+		relayAddress.Hide()
+		relayPassword.Hide()
+		relayAddress.Disable()
+		relayPassword.Disable()
+	}
+	relayMode.OnChanged(relayMode.Selected)
+	relayForm := container.NewVBox(relayMode, relayAddress, relayPassword)
+
+	title := "Thêm peer"
+	if isEditing {
+		title = "Sửa peer"
+	}
+	form := dialog.NewForm(title, "Lưu", "Hủy", []*widget.FormItem{
 		widget.NewFormItem("Tên", nameEntry),
 		widget.NewFormItem("NodeKey", keyEntry),
 		widget.NewFormItem("Thư mục nhận", container.NewVBox(chooseDestination, destinationLabel)),
+		widget.NewFormItem("Relay", relayForm),
 	}, func(confirmed bool) {
 		if !confirmed {
 			return
@@ -465,23 +492,50 @@ func (r *receiveTab) showEditDialog() {
 			NodeKey:     strings.TrimSpace(keyEntry.Text),
 			Destination: destination,
 		}
-		if err := r.replacePeer(index, updated); err != nil {
-			dialog.ShowError(err, r.window)
-			return
+		switch relayMode.Selected {
+		case "Dùng relay chung":
+		case "Relay công cộng":
+			updated.Relay = transport.DefaultRelay
+		case "Relay tùy chỉnh":
+			updated.Relay = strings.TrimSpace(relayAddress.Text)
+			if err := transport.ValidateRelay(updated.Relay); err != nil {
+				dialog.ShowError(err, r.window)
+				return
+			}
+			updated.RelayPassword = relayPassword.Text
+		}
+		if isEditing {
+			if err := r.replacePeer(index, current, updated); err != nil {
+				dialog.ShowError(err, r.window)
+				return
+			}
+		} else {
+			peers := append(append([]peer(nil), r.peers...), updated)
+			if err := savePeers(r.peersPath, peers); err != nil {
+				dialog.ShowError(err, r.window)
+				return
+			}
+			r.peers = peers
+			r.selected = -1
 		}
 		r.list.Refresh()
-		r.list.Select(widget.ListItemID(index))
+		if isEditing {
+			r.list.Select(widget.ListItemID(index))
+		}
 		r.updateControls()
 	}, r.window)
-	form.Resize(fyne.NewSize(480, 240))
+	form.Resize(fyne.NewSize(520, 360))
 	form.Show()
 }
 
-func (r *receiveTab) replacePeer(index int, updated peer) error {
+func (r *receiveTab) replacePeer(index int, expected, updated peer) error {
 	if index < 0 || index >= len(r.peers) {
 		return fmt.Errorf("peer được chọn không còn tồn tại")
 	}
 	current := r.peers[index]
+	if current != expected {
+		return fmt.Errorf("cấu hình peer đã thay đổi, hãy mở lại hộp thoại sửa")
+	}
 	if r.peerIsActive(current.NodeKey) || r.peerIsBusy(current.NodeKey) {
 		return fmt.Errorf("hãy tắt receiver của peer này trước khi sửa")
 	}

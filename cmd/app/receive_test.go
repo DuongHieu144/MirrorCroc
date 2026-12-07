@@ -13,7 +13,9 @@ import (
 func TestReceiveTabDefaultsToDryRun(t *testing.T) {
 	app := test.NewApp()
 	t.Cleanup(app.Quit)
-	tab := newReceiveTab(context.Background(), nil, "", nil, transport.DefaultRelay, nil, &transport.CrocTransport{})
+	tab := newReceiveTab(context.Background(), nil, "", nil, transport.DefaultRelay, nil, func(peer) (transport.Transport, error) {
+		return &transport.CrocTransport{}, nil
+	})
 	tab.content()
 	if !tab.dryRun {
 		t.Fatal("receiver dry-run should be enabled by default")
@@ -38,8 +40,14 @@ func TestReplacePeerPersistsUpdatedPeer(t *testing.T) {
 		active:    make(map[string]*receiverRuntime),
 		busyPeers: make(map[string]bool),
 	}
-	updated := peer{Name: "new", NodeKey: "new-key", Destination: filepath.Join(t.TempDir(), "new")}
-	if err := tab.replacePeer(0, updated); err != nil {
+	updated := peer{
+		Name:          "new",
+		NodeKey:       "new-key",
+		Destination:   filepath.Join(t.TempDir(), "new"),
+		Relay:         "relay.example.com:9009",
+		RelayPassword: "peer-secret",
+	}
+	if err := tab.replacePeer(0, initial[0], updated); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := loadPeers(peersPath)
@@ -48,5 +56,25 @@ func TestReplacePeerPersistsUpdatedPeer(t *testing.T) {
 	}
 	if len(stored) != 1 || stored[0] != updated {
 		t.Fatalf("stored peers = %#v, want %#v", stored, []peer{updated})
+	}
+}
+
+func TestPeerRelaySettingsUseSharedDefaultsUnlessOverridden(t *testing.T) {
+	relay, password := peerRelaySettings("shared.example.com:9009", "shared-secret", peer{})
+	if relay != "shared.example.com:9009" || password != "shared-secret" {
+		t.Fatalf("shared relay settings = %q, %q", relay, password)
+	}
+	relay, password = peerRelaySettings("shared.example.com:9009", "shared-secret", peer{
+		Relay:         "peer.example.com:9010",
+		RelayPassword: "peer-secret",
+	})
+	if relay != "peer.example.com:9010" || password != "peer-secret" {
+		t.Fatalf("peer relay settings = %q, %q", relay, password)
+	}
+	relay, password = peerRelaySettings("shared.example.com:9009", "shared-secret", peer{
+		Relay: transport.DefaultRelay,
+	})
+	if relay != transport.DefaultRelay || password != "" {
+		t.Fatalf("public override settings = %q, %q", relay, password)
 	}
 }

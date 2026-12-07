@@ -64,9 +64,11 @@ go run ./cmd/app
 1. Chọn **Thêm**, nhập tên và NodeKey, rồi chọn thư mục nhận bằng hộp thoại.
    Chọn peer trong danh sách rồi bấm **Sửa** để cập nhật tên, NodeKey hoặc thư
    mục nhận; cần tắt receiver của peer trước khi sửa.
-2. Bật công tắc **Nhận** riêng trên dòng peer muốn nhận; mỗi peer có thể bật
-   hoặc dừng độc lập. Các NodeKey trùng nhau và thư mục đích trùng/lồng nhau
-   sẽ bị từ chối.
+2. Mỗi peer mặc định dùng relay chung của tab Gửi; khi thêm hoặc sửa peer, có
+   thể chọn relay công cộng hoặc nhập relay riêng và mật khẩu riêng. Máy gửi
+   tương ứng phải dùng cùng relay. Bật công tắc **Nhận** riêng trên dòng peer
+   muốn nhận; mỗi peer có thể bật hoặc dừng độc lập. Các NodeKey trùng nhau,
+   relay sai định dạng và thư mục đích trùng/lồng nhau sẽ bị từ chối.
 3. **Dry-run bật mặc định**. Khi bật, receiver không xóa file thừa; bỏ chọn
    dry-run nếu muốn áp dụng mirror với thao tác xóa. Lựa chọn này áp dụng cho
    receiver được khởi động sau đó.
