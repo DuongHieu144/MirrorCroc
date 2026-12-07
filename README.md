@@ -12,7 +12,8 @@ relay chung hoặc riêng theo peer và các chế độ đồng bộ.
 
 ## Tính năng
 
-- Giao diện desktop Fyne với tab **Gửi** và **Nhận**.
+- Giao diện desktop Fyne với tab **Gửi**, **Nhận** và **Hướng dẫn**.
+- Hướng dẫn ngay trong app về thiết lập hai đầu, relay, Dry-run và xử lý lỗi thường gặp.
 - Gửi thủ công, gửi lại toàn bộ hoặc theo dõi thư mục tự động.
 - Có thể hủy lần gửi đang chạy mà không tắt watcher.
 - Quản lý nhiều peer nhận, mỗi peer có NodeKey và thư mục đích riêng.

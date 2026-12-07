@@ -459,6 +459,10 @@ func main() {
 		container.NewTabItem("Gửi", sendTab),
 		container.NewTabItem("Nhận", receivingTab.content()),
 	)
+	tabs.Append(container.NewTabItem("Hướng dẫn", newHelpTab(
+		func() { tabs.SelectIndex(0) },
+		func() { tabs.SelectIndex(1) },
+	)))
 	logPanel := widget.NewCard("Nhật ký", "Thông báo từ các phiên gửi và nhận.", container.NewGridWrap(fyne.NewSize(820, 100), logList))
 	window.SetContent(container.NewBorder(nil, container.NewPadded(logPanel), nil, nil, container.NewPadded(tabs)))
 	updateControls()
