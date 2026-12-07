@@ -7,6 +7,9 @@ máy nhận. Ứng dụng đóng gói các file cần truyền cùng manifest r�
 > Đây là mirror, không phải backup: ở máy nhận, file không còn trong manifest
 > của máy gửi sẽ bị xóa. Chỉ nhận dữ liệu từ NodeKey mà bạn tin cậy.
 
+Xem [Hướng dẫn sử dụng](./HUONG_DAN_SU_DUNG.md) để thiết lập máy gửi/nhận,
+relay chung hoặc riêng theo peer và các chế độ đồng bộ.
+
 ## Tính năng
 
 - Giao diện desktop Fyne với tab **Gửi** và **Nhận**.
