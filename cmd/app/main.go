@@ -84,6 +84,7 @@ func main() {
 	relayPassword := widget.NewPasswordEntry()
 	relayPassword.SetPlaceHolder("Mật khẩu relay (nếu được cấu hình)")
 	saveRelayButton := widget.NewButton("Lưu relay", nil)
+	currentRelayLabel := widget.NewLabel(relayDisplay(settings.Relay))
 	relayStatus := widget.NewLabel("")
 	if settings.Relay == transport.DefaultRelay {
 		relayMode.SetSelected("Relay công cộng")
@@ -107,6 +108,7 @@ func main() {
 	}
 	relayMode.OnChanged(relayMode.Selected)
 	var updateControls func()
+	var receivingTab *receiveTab
 	cancelSyncButton := widget.NewButton("Hủy lần gửi", func() {
 		if !syncEngine.CancelSync() {
 			syncActive = false
@@ -264,6 +266,10 @@ func main() {
 			return
 		}
 		settings = updated
+		currentRelayLabel.SetText(relayDisplay(updated.Relay))
+		if receivingTab != nil {
+			receivingTab.setRelayAddress(updated.Relay)
+		}
 		relayStatus.SetText("Đã lưu. Receiver đang chạy cần tắt/bật lại để dùng relay mới.")
 		statusLabel.SetText("Đã cập nhật relay")
 	}
@@ -429,6 +435,7 @@ func main() {
 		statusLabel,
 	))
 	relayCard := widget.NewCard("Relay", "Cả hai máy phải dùng cùng relay. Địa chỉ dạng host:port.", container.NewVBox(
+		currentRelayLabel,
 		relayMode,
 		relayAddress,
 		relayPassword,
@@ -441,7 +448,7 @@ func main() {
 		syncCard,
 		relayCard,
 	))
-	receivingTab := newReceiveTab(ctx, window, peersPath, peers, func(event engine.Event) {
+	receivingTab = newReceiveTab(ctx, window, peersPath, peers, settings.Relay, func(event engine.Event) {
 		postEvent(event, false)
 	}, crocTransport)
 	tabs := container.NewAppTabs(
@@ -479,6 +486,10 @@ func directoryText(dir string) string {
 		return "Chưa chọn thư mục"
 	}
 	return dir
+}
+
+func relayDisplay(address string) string {
+	return "Relay đang cấu hình: " + address
 }
 
 func showStartupError(window fyne.Window, err error) {

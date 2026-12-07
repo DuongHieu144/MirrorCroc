@@ -56,11 +56,14 @@ go run ./cmd/app
 6. Phần **Relay** cho phép chọn relay công cộng hoặc nhập relay riêng. Nếu VPS
    bật mật khẩu croc, nhập mật khẩu relay; hai đầu phải dùng cùng địa chỉ và
    mật khẩu. Địa chỉ được lưu trong `gui.json`; thay relay khi receiver đang
-   chạy thì tắt/bật lại receiver để kết nối lại.
+   chạy thì tắt/bật lại receiver để kết nối lại. Địa chỉ relay hiện tại cũng
+   hiển thị trong cả hai tab.
 
 ### Tab Nhận
 
 1. Chọn **Thêm**, nhập tên và NodeKey, rồi chọn thư mục nhận bằng hộp thoại.
+   Chọn peer trong danh sách rồi bấm **Sửa** để cập nhật tên, NodeKey hoặc thư
+   mục nhận; cần tắt receiver của peer trước khi sửa.
 2. Bật công tắc **Nhận** riêng trên dòng peer muốn nhận; mỗi peer có thể bật
    hoặc dừng độc lập. Các NodeKey trùng nhau và thư mục đích trùng/lồng nhau
    sẽ bị từ chối.

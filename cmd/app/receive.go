@@ -28,6 +28,7 @@ type receiveTab struct {
 	window    fyne.Window
 	peersPath string
 	peers     []peer
+	relay     string
 	postEvent func(engine.Event)
 	transport transport.Transport
 
@@ -43,8 +44,10 @@ type receiveTab struct {
 	list         *widget.List
 	dryRunCheck  *widget.Check
 	addButton    *widget.Button
+	editButton   *widget.Button
 	deleteButton *widget.Button
 	status       *widget.Label
+	relayLabel   *widget.Label
 }
 
 func newReceiveTab(
@@ -52,6 +55,7 @@ func newReceiveTab(
 	window fyne.Window,
 	peersPath string,
 	peers []peer,
+	relay string,
 	postEvent func(engine.Event),
 	transport transport.Transport,
 ) *receiveTab {
@@ -60,6 +64,7 @@ func newReceiveTab(
 		window:    window,
 		peersPath: peersPath,
 		peers:     peers,
+		relay:     relay,
 		postEvent: postEvent,
 		transport: transport,
 		active:    make(map[string]*receiverRuntime),
@@ -118,12 +123,15 @@ func (r *receiveTab) content() fyne.CanvasObject {
 	})
 	r.dryRunCheck.SetChecked(true)
 	r.addButton = widget.NewButton("Thêm", r.showAddDialog)
+	r.editButton = widget.NewButton("Sửa", r.showEditDialog)
 	r.deleteButton = widget.NewButton("Xóa", r.showDeleteDialog)
 	r.status = widget.NewLabel("Chọn riêng từng peer để bật hoặc tắt nhận.")
+	r.relayLabel = widget.NewLabel(relayDisplay(r.relay))
 
 	header := widget.NewCard("Receiver", "Thêm cấu hình các máy gửi trước khi bật nhận.", container.NewVBox(
+		r.relayLabel,
 		r.dryRunCheck,
-		container.NewHBox(r.addButton, r.deleteButton),
+		container.NewHBox(r.addButton, r.editButton, r.deleteButton),
 		r.status,
 	))
 	r.updateControls()
@@ -134,19 +142,30 @@ func (r *receiveTab) updateControls() {
 	r.dryRunCheck.Enable()
 	if r.shuttingDown {
 		r.addButton.Disable()
+		r.editButton.Disable()
 		r.deleteButton.Disable()
 		r.list.Refresh()
 		return
 	}
 	r.addButton.Enable()
-	if r.selected >= 0 && r.selected < len(r.peers) &&
+	canEditSelected := r.selected >= 0 && r.selected < len(r.peers) &&
 		!r.peerIsActive(r.peers[r.selected].NodeKey) &&
-		!r.peerIsBusy(r.peers[r.selected].NodeKey) {
+		!r.peerIsBusy(r.peers[r.selected].NodeKey)
+	if canEditSelected {
+		r.editButton.Enable()
 		r.deleteButton.Enable()
 	} else {
+		r.editButton.Disable()
 		r.deleteButton.Disable()
 	}
 	r.status.SetText(r.receiverSummary())
+}
+
+func (r *receiveTab) setRelayAddress(address string) {
+	r.relay = address
+	if r.relayLabel != nil {
+		r.relayLabel.SetText(relayDisplay(address))
+	}
 }
 
 func (r *receiveTab) onPeerToggle(key string, enabled bool) {
@@ -401,6 +420,79 @@ func (r *receiveTab) showAddDialog() {
 	}, r.window)
 	form.Resize(fyne.NewSize(480, 240))
 	form.Show()
+}
+
+func (r *receiveTab) showEditDialog() {
+	if r.shuttingDown || r.selected < 0 || r.selected >= len(r.peers) {
+		return
+	}
+	index := r.selected
+	current := r.peers[index]
+	if r.peerIsActive(current.NodeKey) || r.peerIsBusy(current.NodeKey) {
+		dialog.ShowInformation("Peer đang nhận", "Hãy tắt receiver của peer này trước khi sửa.", r.window)
+		return
+	}
+
+	nameEntry := widget.NewEntry()
+	nameEntry.SetText(current.Name)
+	keyEntry := widget.NewEntry()
+	keyEntry.SetText(current.NodeKey)
+	destination := current.Destination
+	destinationLabel := widget.NewLabel(destination)
+	chooseDestination := widget.NewButton("Chọn thư mục nhận...", func() {
+		showFolderPicker(r.window, func(path string, err error) {
+			if err != nil {
+				dialog.ShowError(err, r.window)
+				return
+			}
+			if path == "" {
+				return
+			}
+			destination = path
+			destinationLabel.SetText(destination)
+		})
+	})
+	form := dialog.NewForm("Sửa peer", "Lưu", "Hủy", []*widget.FormItem{
+		widget.NewFormItem("Tên", nameEntry),
+		widget.NewFormItem("NodeKey", keyEntry),
+		widget.NewFormItem("Thư mục nhận", container.NewVBox(chooseDestination, destinationLabel)),
+	}, func(confirmed bool) {
+		if !confirmed {
+			return
+		}
+		updated := peer{
+			Name:        strings.TrimSpace(nameEntry.Text),
+			NodeKey:     strings.TrimSpace(keyEntry.Text),
+			Destination: destination,
+		}
+		if err := r.replacePeer(index, updated); err != nil {
+			dialog.ShowError(err, r.window)
+			return
+		}
+		r.list.Refresh()
+		r.list.Select(widget.ListItemID(index))
+		r.updateControls()
+	}, r.window)
+	form.Resize(fyne.NewSize(480, 240))
+	form.Show()
+}
+
+func (r *receiveTab) replacePeer(index int, updated peer) error {
+	if index < 0 || index >= len(r.peers) {
+		return fmt.Errorf("peer được chọn không còn tồn tại")
+	}
+	current := r.peers[index]
+	if r.peerIsActive(current.NodeKey) || r.peerIsBusy(current.NodeKey) {
+		return fmt.Errorf("hãy tắt receiver của peer này trước khi sửa")
+	}
+	peers := append([]peer(nil), r.peers...)
+	peers[index] = updated
+	if err := savePeers(r.peersPath, peers); err != nil {
+		return err
+	}
+	r.peers = peers
+	r.selected = index
+	return nil
 }
 
 func (r *receiveTab) showDeleteDialog() {
